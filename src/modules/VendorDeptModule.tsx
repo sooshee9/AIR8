@@ -1027,38 +1027,50 @@ useEffect(() => {
 	}, [newOrder.materialPurchasePoNo, editOrderIdx, newOrder.vendorName, purchaseOrders, purchaseData]);
 
 	const handleEditOrder = (idx: number) => {
-				// Deep clone to avoid direct mutation
-				const orderToEdit = JSON.parse(JSON.stringify(orders[idx]));
-				console.log('[DEBUG][VendorDeptModule] Editing order at idx:', idx, orderToEdit);
-				
-				// If the order doesn't have a vendor batch no, try to fetch from VSIR (don't generate)
-				if (!orderToEdit.vendorBatchNo || orderToEdit.vendorBatchNo.trim() === '') {
-					const fetchedFromVSIR = getVendorBatchNoFromVSIR(orderToEdit.materialPurchasePoNo, vsirRecords);
-					if (fetchedFromVSIR) {
-						console.log('[VendorDeptModule] ✓ Loaded vendor batch no from VSIR:', fetchedFromVSIR);
-						orderToEdit.vendorBatchNo = fetchedFromVSIR;
-					} else {
-						console.log('[VendorDeptModule] ✗ Vendor Batch No not found in VSIR - will remain empty');
-					}
-				}
-				
-				setNewOrder(orderToEdit);
-				setEditOrderIdx(idx);
-			};
+		// Deep clone to avoid direct mutation
+		const orderToEdit = JSON.parse(JSON.stringify(orders[idx]));
+		console.log('[DEBUG][VendorDeptModule] Editing order at idx:', idx, orderToEdit);
+		
+		// If the order doesn't have a vendor batch no, try to fetch from VSIR (don't generate)
+		if (!orderToEdit.vendorBatchNo || orderToEdit.vendorBatchNo.trim() === '') {
+			const fetchedFromVSIR = getVendorBatchNoFromVSIR(orderToEdit.materialPurchasePoNo, vsirRecords);
+			if (fetchedFromVSIR) {
+				console.log('[VendorDeptModule] ✓ Loaded vendor batch no from VSIR:', fetchedFromVSIR);
+				orderToEdit.vendorBatchNo = fetchedFromVSIR;
+			} else {
+				console.log('[VendorDeptModule] ✗ Vendor Batch No not found in VSIR - will remain empty');
+			}
+		}
+		
+		setNewOrder(orderToEdit);
+		setEditOrderIdx(idx);
+	};
 	const handleUpdateOrder = () => {
 		if (editOrderIdx === null) return;
 		console.log('[DEBUG][VendorDeptModule] Saving newOrder at idx:', editOrderIdx, newOrder);
 		console.log('[DEBUG][VendorDeptModule] batchNo value:', newOrder.batchNo);
 
+		try {
+			// Update the orders array
+			const updated = [...orders];
+			updated[editOrderIdx] = newOrder;
+			setOrders(updated);
+			
+			// Save to Firestore
+			replaceFirestoreCollection(uid, 'vendorDeptData', updated).catch(err => {
+				console.error('[VendorDeptModule] Failed to save vendor dept data:', err);
+			});
+
+			// Sync with VSIR if available
 			if (vsirRaw) {
 				const vsirRecords = JSON.parse(vsirRaw);
-				console.log('[VendorDeptModule] Syncing vendorBatchNo to VSIR for PO:', orderToSave.materialPurchasePoNo);
+				console.log('[VendorDeptModule] Syncing vendorBatchNo to VSIR for PO:', newOrder.materialPurchasePoNo);
 				const updatedVsirRecords = vsirRecords.map((record: any) => {
 					const recordPoNo = String(record.poNo || '').trim();
-					const orderPoNo = String(orderToSave.materialPurchasePoNo || '').trim();
+					const orderPoNo = String(newOrder.materialPurchasePoNo || '').trim();
 					if (recordPoNo === orderPoNo) {
-						console.log('[VendorDeptModule] ✓ VSIR record matched for PO', orderPoNo, '- updating vendorBatchNo:', orderToSave.vendorBatchNo);
-						return { ...record, vendorBatchNo: orderToSave.vendorBatchNo };
+						console.log('[VendorDeptModule] ✓ VSIR record matched for PO', orderPoNo, '- updating vendorBatchNo:', newOrder.vendorBatchNo);
+						return { ...record, vendorBatchNo: newOrder.vendorBatchNo };
 					}
 					return record;
 				});
@@ -1068,16 +1080,16 @@ useEffect(() => {
 					bus.dispatchEvent(new CustomEvent('vsir.records.synced', { detail: { records: updatedVsirRecords } }));
 				} catch {}
 			}
+
+			// Dispatch event so VSIR can sync the vendorBatchNo (legacy event for safety)
+			try {
+				bus.dispatchEvent(new CustomEvent('vendorDept.updated', { detail: { vendorDeptData: updated } }));
+				console.log('[VendorDeptModule] Dispatched vendorDept.updated event for VSIR sync (update)');
+			} catch (err) {
+				console.error('[VendorDeptModule] Error dispatching vendorDept.updated event (update):', err);
+			}
 		} catch (err) {
-			console.error('[VendorDeptModule] Error syncing to VSIR (update):', err);
-		}
-		
-		// Dispatch event so VSIR can sync the vendorBatchNo (legacy event for safety)
-		try {
-			bus.dispatchEvent(new CustomEvent('vendorDept.updated', { detail: { vendorDeptData: updated } }));
-			console.log('[VendorDeptModule] Dispatched vendorDept.updated event for VSIR sync (update)');
-		} catch (err) {
-			console.error('[VendorDeptModule] Error dispatching vendorDept.updated event (update):', err);
+			console.error('[VendorDeptModule] Error updating order:', err);
 		}
 		
 		clearNewOrder();
